@@ -83,10 +83,10 @@ describe('v9.4/v9.6 F&O option signal cards — the user format', () => {
     expect(c.type).toBe('CE');
     // strike must be ATM (nearest 50-step to 23411 → 23400)
     expect(c.strike).toBe(23400);
-    // label is runtime-derived now (16Sep, 23Sep, …) — lock the exact
-    // <display> <DDMon> <strike> <CE|PE> shape with the live label
+    // label is runtime-derived now (8Dec, 16Sep, 23Sep, … — 1-2 digit day) —
+    // lock the exact <display> <D|DDMon> <strike> <CE|PE> shape with the live label
     expect(c.name).toBe(`Nifty50 ${expiryLabel(EXPIRY)} 23400 CE`);
-    expect(expiryLabel(EXPIRY)).toMatch(/^\d{2}[A-Z][a-z]{2}$/);
+    expect(expiryLabel(EXPIRY)).toMatch(/^\d{1,2}[A-Z][a-z]{2}$/);
   });
 
   it('LONG consensus → CE · SHORT consensus → PE (direction lock)', () => {
