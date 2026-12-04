@@ -1588,17 +1588,19 @@ export function registerAITradingRoutes(app, deps) {
 
   // v6.5 STRONG-signal alerter — telegram ping when a fresh STRONG
   // consensus appears on either desk (deduped per symbol+side, 30 min).
-  // v10.9: DEMOTED to backup — the instant-push sink (telegramPush.js)
-  // scans the same boards every ~30s through the SAME dedupe map, so
-  // whichever path sees the signal first wins and this loop no-ops.
-  // Flag off → the sink is not running and this loop IS the cadence
-  // (exactly the pre-v10.9 behaviour, 60s).
-  const alerter = setInterval(async () => {
-    try {
-      await scanStrongSignalsBackup({ getSignals, depsForSignals });
-    } catch { /* non-fatal */ }
-  }, 60_000);
-  if (alerter.unref) alerter.unref();
+  // v10.9+: When instant-push sink is active, it already owns STRONG scans
+  // via the shared dedupe map, so the fallback alerter stays dormant instead
+  // of duplicating full-universe board recomputes 24/7. When instant-push
+  // is disabled, poll every 10 min and skip INDIA outside NSE hours.
+  const alerter = instantPushEnabled()
+    ? null
+    : setInterval(async () => {
+        try {
+          const markets = isNseOpen() ? ['CRYPTO', 'INDIA'] : ['CRYPTO'];
+          await scanStrongSignalsBackup({ getSignals, depsForSignals, markets });
+        } catch { /* non-fatal */ }
+      }, 10 * 60_000);
+  if (alerter?.unref) alerter.unref();
 
   // v10.9: the instant-push sink — 5s SL/TP level touches + 30s STRONG
   // scan, one shared dedupe with the backup alerter above.
@@ -1650,15 +1652,12 @@ export function registerAITradingRoutes(app, deps) {
   }, 90_000);
   if (auto.unref) auto.unref();
 
-  // ---------------- v9.2.1 BOOT WARM-UP ----------------
-  // Free-tier hosts (Render etc.) put the process to sleep; the first
-  // user polls after wake hit COLD caches and used to time out behind
-  // three full board scans ("Agent status unavailable" / "Expert
-  // engine unavailable"). Pre-heat the boards ~2s after boot so the
-  // first poll is warm. Boards first (parallel), expert scans after —
-  // single-flight joins any request that arrives mid-warm. Disable
-  // with WARM_ON_BOOT=0.
-  if (process.env.WARM_ON_BOOT !== '0') {
+  // ---------------- v9.2.1 BOOT WARM-UP (OPT-IN) ----------------
+  // Eagerly warming 3 full signal boards + 2 expert scans on every boot/wake
+  // burns significant Render free-tier bandwidth & CPU even when no user or
+  // chat requested signals (AI trading tabs were retired in v14.1). Signals
+  // compute cleanly on demand with single-flight caching; opt-in with WARM_ON_BOOT=1.
+  if (process.env.WARM_ON_BOOT === '1') {
     const warmBoards = () => Promise.allSettled([
       getSignals('CRYPTO', depsForSignals()).catch(() => null),
       getSignals('FUTURES', depsForSignals()).catch(() => null),

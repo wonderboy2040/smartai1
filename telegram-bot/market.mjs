@@ -316,7 +316,7 @@ export async function fetchForexRate() {
 
   // Method 2: AwesomeAPI
   try {
-    const res = await fetch(`https://economia.awesomeapi.com.br/json/last/USD-INR?t=${Date.now()}`, {
+    const res = await fetch('https://economia.awesomeapi.com.br/json/last/USD-INR', {
       signal: AbortSignal.timeout(5000)
     });
     if (res.ok) {
@@ -330,7 +330,7 @@ export async function fetchForexRate() {
 
   // Method 3: Open ER-API
   try {
-    const res = await fetch(`https://open.er-api.com/v6/latest/USD?t=${Date.now()}`, {
+    const res = await fetch('https://open.er-api.com/v6/latest/USD', {
       signal: AbortSignal.timeout(5000)
     });
     if (res.ok) {

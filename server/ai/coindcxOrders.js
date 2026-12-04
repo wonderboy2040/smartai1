@@ -1380,7 +1380,9 @@ export async function cancelAllExchangeOrders() {
 // tag rides along so the UI can show exactly where the tick came from.
 export async function getPositionsWithPnl() {
   const j = loadJournal();
-  const tickers = await fetchCoinDcxTickers().catch(() => []);
+  const cryptoOpen = j.positions.filter(p => (p.status === 'OPEN' || p.status === 'UNKNOWN') && p.market !== 'INDIA' && p.market !== 'FUTURES' && p.market !== 'GLOBALFUTURES');
+  // Avoid poking CoinDCX tickers + spotWsDemand() 24/7 when zero crypto positions are open.
+  const tickers = cryptoOpen.length > 0 ? await fetchCoinDcxTickers().catch(() => []) : [];
   const byPair = new Map((Array.isArray(tickers) ? tickers : []).map(t => [t.market, parseFloat(t.last_price)]));
   // v6.5: India positions are priced from the TV India scanner (same
   // source the signals use). One batch request for all open symbols.
@@ -1440,8 +1442,7 @@ export async function getPositionsWithPnl() {
   }
   // v7.0.1: TV-Binance fallback for CRYPTO spot pairs the CoinDCX
   // ticker map missed (CF-block) — priced in ₹ via the live USD/INR.
-  const cryptoOpen = j.positions.filter(p => p.status === 'OPEN' && p.market !== 'INDIA' && p.market !== 'FUTURES' && p.market !== 'GLOBALFUTURES');
-  const cryptoMiss = cryptoOpen.filter(p => !byPair.has(p.pair)).map(p => String(p.pair || '').replace(/INR$/, '').replace(/^B-/, '').replace(/_USDT$/, ''));
+  const cryptoMiss = cryptoOpen.filter(p => p.status === 'OPEN' && !byPair.has(p.pair)).map(p => String(p.pair || '').replace(/INR$/, '').replace(/^B-/, '').replace(/_USDT$/, ''));
   const tvUsd = new Map();
   let spotUsdInr = null;
   if (cryptoMiss.length > 0) {

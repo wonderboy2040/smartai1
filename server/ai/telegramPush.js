@@ -32,22 +32,23 @@ import { pairCorrelation } from './correlation.js';
 // get the SAME instant level-touch push the CoinDCX desk has. Import graph
 // is acyclic (paperTrading → store/time/engine/journal — none import ai/*).
 import { getPaperSummary } from '../intraday/paperTrading.js';
+import { isNseMarketOpen } from '../intraday/time.js';
 // v10.16 (S2): the user's OWN manual trades ride the same 5s pipeline
 // (SL/T1/T2, MANUAL tagged). manualTrades imports store/backup/liveFeed/
 // blackScholes/positionConviction — none import telegramPush → acyclic.
 import { manualTradesToPositionRows, listManualTrades } from './manualTrades.js';
 
 const TICK_ACTIVE_MS = 5000;   // open positions on the book
-const TICK_IDLE_MS = 15000;    // nothing open — watch for agent-opened entries
+const TICK_IDLE_MS = 60000;    // nothing open — park at 60s instead of 15s (zero network when flat)
 const TOUCH_COOLDOWN_MS = 30 * 60 * 1000;  // one push per position+level / 30 min
 const STRONG_COOLDOWN_MS = 30 * 60 * 1000; // same as the legacy 60s alerter
-const SIGNAL_SCAN_EVERY_N_TICKS = 6;        // ~30s at the active cadence
+const STRONG_SCAN_INTERVAL_MS = 10 * 60 * 1000; // 10m elapsed cadence (avoids 24/7 60-90s full-universe scans)
 const CORRELATION_BUNDLE_R = 0.75;          // r ≥ this = one move in disguise (#7)
 
 // ---------------- state ----------------
 let _timer = null;
 let _ticking = false;
-let _tickN = 0;
+let _lastStrongScanAt = 0;
 let _deps = null;               // { getSignals, depsForSignals } — injected at registration
 const _touchAlerts = new Map(); // "id:kind" → ts
 const _strongAlerts = new Map(); // "mkt:sym:side" → ts
@@ -374,13 +375,13 @@ async function _tick() {
       if (manualOpen.length > 0) nextDelay = TICK_ACTIVE_MS; // manual trades open → 5s cadence
     } catch { /* manual desk optional — never break other paths */ }
 
-    // --- 2) fresh STRONG signals (every ~30s; board cache + single-
-    //     flight keeps the underlying compute at its own cadence) ---
-    _tickN++;
-    if (_tickN % SIGNAL_SCAN_EVERY_N_TICKS === 0 && _deps?.getSignals) {
+    // --- 2) fresh STRONG signals (elapsed 10m gate + NSE-hours guard for INDIA) ---
+    if (_deps?.getSignals && Date.now() - _lastStrongScanAt >= STRONG_SCAN_INTERVAL_MS) {
+      _lastStrongScanAt = Date.now();
       const cfg = loadConfig();
       if (!cfg.killSwitch) { // parity with the legacy alerter
-        for (const mkt of ['CRYPTO', 'INDIA']) {
+        const markets = isNseMarketOpen() ? ['CRYPTO', 'INDIA'] : ['CRYPTO'];
+        for (const mkt of markets) {
           const pushed = await _scanAndPushStrongs(mkt, _deps, send);
           if (pushed) {
             _status.signalPushes += pushed;
@@ -468,7 +469,7 @@ export function __setDepsForTests(d) { _deps = d; }
 export function __resetInstaPushForTests() {
   if (_timer) { clearTimeout(_timer); _timer = null; }
   _ticking = false;
-  _tickN = 0;
+  _lastStrongScanAt = 0;
   _touchAlerts.clear();
   _strongAlerts.clear();
   Object.assign(_status, {

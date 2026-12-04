@@ -58,6 +58,23 @@ describe('B6 bandwidth telemetry', () => {
     expect(v.status).toBe('OK');
   });
 
+  it('24h+ uptime still projects 30 days (not 30 hours) from rolling-24h traffic', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.resetModules();
+      const bw = await import('../server/ai/bandwidth.js');
+      bw.__resetBandwidthForTests();
+      await vi.advanceTimersByTimeAsync(25 * 60 * 60 * 1000); // 25h uptime
+      bw.trackBytes('sse:stream', 200 * MB);
+      const v = bw.bandwidthView({ BANDWIDTH_MONTHLY_CAP_GB: '5' });
+      expect(v.uptimeHours).toBeGreaterThanOrEqual(24);
+      expect(v.projected30d.bytes).toBe(6000 * MB);
+      expect(v.status).toBe('OVER_CAP');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('status ALERT at ≥70% and OVER_CAP at ≥100%', () => {
     trackBytes('rest:x', 120 * MB); // 3.6GB → 72%
     expect(bandwidthView({ BANDWIDTH_ALERT_PCT: '70' }).status).toBe('ALERT');

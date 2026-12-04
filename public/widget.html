@@ -200,12 +200,12 @@
       <circle class="bg" cx="18" cy="18" r="16"></circle>
       <circle class="fg" cx="18" cy="18" r="16" stroke-dasharray="100.5" stroke-dashoffset="0" id="countArc"></circle>
     </svg>
-    <span id="refreshLabel">Refresh · 30s</span>
+    <span id="refreshLabel">Refresh · 60s</span>
   </button>
 
   <script>
     'use strict';
-    const REFRESH_SEC = 30;
+    const REFRESH_SEC = 60;
     let authToken = null;
     let prevPrices = {};        // key → price (for flash detection)
     let lastDataTs = 0;
@@ -425,6 +425,7 @@
 
     // ---------- Data pipeline (unchanged protocol) ----------
     async function fetchWidgetData() {
+      if (document.hidden) return;
       const token = getAuthToken();
       if (!token) {
         document.getElementById('widget-content').innerHTML =
@@ -451,8 +452,8 @@
         const [inResp, usResp, cryptoResp, forexResp] = await Promise.allSettled([
           inSyms.length > 0 ? fetch(backendUrl + '/api/quote?symbols=' + inSyms.join(',') + '&market=IN', { headers: { Authorization: 'Bearer ' + token } }) : Promise.resolve(null),
           usSyms.length > 0 ? fetch(backendUrl + '/api/quote?symbols=' + usSyms.join(',') + '&market=US', { headers: { Authorization: 'Bearer ' + token } }) : Promise.resolve(null),
-          fetch(backendUrl + '/api/crypto-prices?t=' + Date.now(), { headers: { Authorization: 'Bearer ' + token } }),
-          fetch(backendUrl + '/api/forex?t=' + Date.now(), { headers: { Authorization: 'Bearer ' + token } }),
+          cryptoSyms.length > 0 ? fetch(backendUrl + '/api/crypto-prices?symbols=' + encodeURIComponent(cryptoSyms.join(',')), { headers: { Authorization: 'Bearer ' + token } }) : Promise.resolve(null),
+          fetch(backendUrl + '/api/forex', { headers: { Authorization: 'Bearer ' + token } }),
         ]);
 
         const prices = {};
@@ -480,7 +481,7 @@
             for (const t of tickers) {
               const sym = (t.market || '').replace('USDT', '').replace('INR', '');
               if (cryptoSyms.includes(sym)) {
-                const price = parseFloat(t.last_price) * usdInr;
+                const price = t.market && t.market.endsWith('INR') ? parseFloat(t.last_price) : parseFloat(t.last_price) * usdInr;
                 const change = parseFloat(t.change_24_hour) || 0;
                 prices['IN_' + sym] = { price, change, prevClose: price / (1 + change / 100) };
               }
@@ -536,6 +537,7 @@
       fetchWidgetData();
     }
     setInterval(() => {
+      if (document.hidden) return;
       countdown--;
       if (countdown <= 0) countdown = REFRESH_SEC;
       const frac = 1 - countdown / REFRESH_SEC;
@@ -569,7 +571,9 @@
       fetchWidgetData();
     })();
 
-    setInterval(fetchWidgetData, REFRESH_SEC * 1000);
+    setInterval(() => {
+      if (!document.hidden) fetchWidgetData();
+    }, REFRESH_SEC * 1000);
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') { countdown = REFRESH_SEC; fetchWidgetData(); }
     });

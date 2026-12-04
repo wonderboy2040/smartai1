@@ -3418,22 +3418,30 @@ cron.schedule('*/10 * * * *', async () => {
   }
 });
 
-// Price refresh: every 60 seconds
-cron.schedule('0 */1 * * * *', async () => {
-  if (!TG_CHAT_ID) return;
-  if (portfolio.length > 0) {
-    await smartRefreshPrices();
-  }
+// Price refresh: every 5 minutes when market is open, 15 minutes when closed (was every 60s 24/7)
+let _lastBgPriceRefreshAt = 0;
+cron.schedule('*/5 * * * *', async () => {
+  if (!TG_CHAT_ID || portfolio.length === 0) return;
+  const minInterval = isAnyMarketOpen() ? 4 * 60 * 1000 : 14 * 60 * 1000;
+  if (Date.now() - _lastBgPriceRefreshAt < minInterval) return;
+  _lastBgPriceRefreshAt = Date.now();
+  await smartRefreshPrices();
 });
 
-// Forex refresh: every 2 minutes
-cron.schedule('*/2 * * * *', refreshForex);
+// Forex refresh: every 15 minutes (was every 2 minutes 24/7)
+cron.schedule('*/15 * * * *', refreshForex);
 
-// Portfolio cloud sync: every 5 minutes
-cron.schedule('*/5 * * * *', refreshPortfolio);
+// Portfolio cloud sync: every 15 minutes (was every 5 minutes)
+cron.schedule('*/15 * * * *', refreshPortfolio);
 
-// Market intelligence: every 3 minutes
-cron.schedule('*/3 * * * *', refreshIntel);
+// Market intelligence: every 15 minutes (market hours) / 60m when closed (was every 3 minutes 24/7)
+let _lastBgIntelAt = 0;
+cron.schedule('*/15 * * * *', async () => {
+  const minInterval = isAnyMarketOpen() ? 14 * 60 * 1000 : 59 * 60 * 1000;
+  if (marketIntel && Date.now() - _lastBgIntelAt < minInterval) return;
+  _lastBgIntelAt = Date.now();
+  await refreshIntel();
+});
 
 // ────────────────────────────────────────
 // AUTO ALERTS — Market Hours Only

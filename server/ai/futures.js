@@ -1238,10 +1238,8 @@ export async function watchFuturesPositions({ sendTelegram, getDeepSignal } = {}
 
     let openFut = j.positions.filter(p => p.market === 'FUTURES' && (p.status === 'OPEN' || p.status === 'UNKNOWN'));
     if (openFut.length === 0) {
-      // v12.8: waiting windows STILL need their pass when flat (the last
-      // leg closed — re-entry window is exactly the interesting part).
-      // Prices are 20s-cached → this flat-pass is free.
-      if (revCfg.enabled) {
+      // v12.8: only fetch futures prices when flat if a cycle actually has a live waiting window.
+      if (revCfg.enabled && rev.hasReversalWaiting(j, revCfg)) {
         try {
           const prices0 = await fetchFuturesPrices().catch(() => null);
           const byPair0 = new Map((prices0 || []).map(p => [p.pair, p.last]));

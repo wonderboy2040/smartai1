@@ -85,7 +85,7 @@ export const StaticMirrorBanner = React.memo(function StaticMirrorBanner() {
     // AUTO RE-PROBE: while 'down', keep checking every 30s so a waking /
     // redeploying backend clears the banner without user action.
     const retry = window.setInterval(() => {
-      if (mountedRef.current && stateRef.current === 'down') void run();
+      if (mountedRef.current && stateRef.current === 'down' && !document.hidden) void run();
     }, DOWN_REPROBE_MS);
 
     return () => {

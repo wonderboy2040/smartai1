@@ -1014,7 +1014,7 @@ app.get('/api/quote', async (req, res) => {
   // Round snapshot ts to 3s window or max quote timestamp so JSON payload is byte-identical
   // between consecutive polls when prices are unchanged.
   const maxQuoteTime = Math.max(0, ...Object.values(quotes).map(q => q.time || 0));
-  const snapTs = maxQuoteTime || Math.floor(Date.now() / 3000) * 3000;
+  const snapTs = maxQuoteTime || Math.floor(Date.now() / 60000) * 60000;
   res.set('Cache-Control', 'no-cache');
   return res.json({ quotes, ts: snapTs });
 });
@@ -1081,9 +1081,9 @@ app.get('/api/crypto-prices', async (req, res) => {
 // one free API is down. Cached 10s server-side to reduce upstream load.
 // ------------------------------------------------------------
 let _forexCache = { rate: DEFAULT_USD_INR, ts: 0 };
-// FIX OPT-6: increased from 10s to 30s â€” client polls at 60s+, so 10s
-// cache was cold on most hits and hammered upstream free-tier APIs.
-const FOREX_CACHE_MS = 30000;
+// Increased from 30s to 120s and switched to Cache-Control: no-cache (ETag 304)
+// so repeat polls within 2 minutes return 304 Not Modified instead of resending JSON.
+const FOREX_CACHE_MS = 120000;
 
 const FOREX_UPSTREAMS = [
   'https://open.er-api.com/v6/latest/USD',
@@ -1107,7 +1107,7 @@ async function fetchForexUpstream() {
 app.get('/api/forex', async (_req, res) => {
   const now = Date.now();
   if (_forexCache.rate && (now - _forexCache.ts) < FOREX_CACHE_MS) {
-    res.set('Cache-Control', 'no-store, max-age=0');
+    res.set('Cache-Control', 'no-cache');
     return res.json({ usdInr: _forexCache.rate, ts: _forexCache.ts, live: true });
   }
   const rate = await fetchForexUpstream();
@@ -1116,7 +1116,7 @@ app.get('/api/forex', async (_req, res) => {
   // hardcoded DEFAULT_USD_INR as `ts: Date.now()` (a stale constant
   // disguised as a fresh quote for every consumer).
   const served = rate || _forexCache.rate || null;
-  res.set('Cache-Control', 'no-store, max-age=0');
+  res.set('Cache-Control', 'no-cache');
   return res.json({
     usdInr: served ?? DEFAULT_USD_INR,
     ts: served ? (rate ? now : _forexCache.ts) : 0,
@@ -1286,7 +1286,7 @@ app.get('/api/stream', (req, res) => {
       const price = Number(tick?.price);
       if (Number.isFinite(prevPrice) && prevPrice > 0 && Number.isFinite(price)
         && Math.abs(price - prevPrice) / prevPrice < 0.0005) {
-        lastSent[key] = { at: now, price }; // refresh the clock, push nothing
+        // Keep prev.price anchored to the last SENT value so gradual drift is still emitted.
         return;
       }
     }
@@ -1294,14 +1294,20 @@ app.get('/api/stream', (req, res) => {
     _sseWrite(`event: tick\ndata: ${JSON.stringify({ key, ...tick })}\n\n`);
   });
 
+  // Push initial status on connect, then only emit status JSON when state changes;
+  // idle heartbeats send a 7-byte SSE comment instead of ~250B JSON every 15s.
+  let lastStatusJson = JSON.stringify({ ...feedStatus(), cxRt: cxRtWsStatus() });
+  _sseWrite(`event: status\ndata: ${lastStatusJson}\n\n`);
+
   const keepalive = setInterval(() => {
-    // v10.14 (deep-recheck S2 #3): the status frame now carries the cxRt
-    // WS accelerator health (cooldown reason + remaining) so the CoinDCX
-    // desk badge can explain a degradation instead of silently reverting
-    // to REST. Flat source→bool keys stay first — existing consumers
-    // (useAppState watchdogs) only regex-match those key names.
-    _sseWrite(`event: status\ndata: ${JSON.stringify({ ...feedStatus(), cxRt: cxRtWsStatus() })}\n\n`);
-  }, 15000);
+    const nextJson = JSON.stringify({ ...feedStatus(), cxRt: cxRtWsStatus() });
+    if (nextJson !== lastStatusJson) {
+      lastStatusJson = nextJson;
+      _sseWrite(`event: status\ndata: ${nextJson}\n\n`);
+    } else {
+      _sseWrite(': ping\n\n');
+    }
+  }, 25000);
   if (typeof keepalive.unref === 'function') keepalive.unref();
 
   req.on('close', () => {

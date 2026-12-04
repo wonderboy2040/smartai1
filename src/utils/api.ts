@@ -219,9 +219,13 @@ export function saveCustomCloudConfig(cloudUrl: string, backendUrl?: string, clo
  * so every direct browser fetch is blocked by CORS. The server's
  * /api/crypto-prices endpoint proxies the call server-side.
  */
-async function fetchCoinDcxTickers(): Promise<CoinDcxTicker[] | null> {
+async function fetchCoinDcxTickers(symbols?: string[]): Promise<CoinDcxTicker[] | null> {
   try {
-    const res = await apiFetch('/api/crypto-prices', {
+    const clean = [...new Set(
+      (symbols || []).map(s => s.replace(/\.NS$|\.BO$/i, '').trim().toUpperCase()).filter(Boolean)
+    )];
+    const qs = clean.length > 0 ? `?symbols=${encodeURIComponent(clean.join(','))}` : '';
+    const res = await apiFetch(`/api/crypto-prices${qs}`, {
       signal: AbortSignal.timeout(5000),
     });
     if (!res.ok) return null;
@@ -293,26 +297,16 @@ const pendingRequests = new Map<string, Promise<PriceData | null>>();
  * HTTP batch is supplementary for technical indicators (SMA/MACD/RSI).
  */
 export function getBatchInterval(): number {
-  // PERF (2026 lag audit): 8s → 15s while markets are open. This sync loop
-  // complements the SSE/WebSocket streams — it does not need to race them,
-  // and every tick re-renders the whole app tree.
-  return isAnyMarketOpen() ? 15000 : 60000;
+  return isAnyMarketOpen() ? 30000 : 90000;
 }
 
 /**
  * Poll cadence for the dedicated NSE/BSE realtime streamer.
- * Ultra-fast (3s) while the Indian market is open (9:15 AM - 3:30 PM IST) so
- * holdings tick like a live feed, aggressive pre-market warm-up in the 15 min
- * BEFORE open (9:00-9:15 AM IST) to catch the very first tick, relaxed (30s)
- * when closed to save bandwidth. Mirrors getUSPollInterval exactly.
+ * Fast (3s) while the Indian market is open (9:15 AM - 3:30 PM IST) so
+ * holdings tick like a live feed, pre-market warm-up before open (9:00-9:15 AM IST),
+ * relaxed (60s) when closed to save bandwidth. Mirrors getUSPollInterval exactly.
  */
 export function getIndiaPollInterval(): number {
-  // 2026-09 ultra-fast pass: 5s → 3s — the server /api/quote path is
-  // 3s-micro-cached, so a 3s client poll aligns exactly with the cache
-  // cadence (zero extra upstream load) while visible freshness doubles.
-  // Real-time ticks still arrive instantly via the TradingView WebSocket
-  // (subscribeToPrices) and the server SSE stream — this HTTP poller is
-  // only the enrichment/fallback path.
   if (isIndiaMarketOpen()) return 3000;
   // Pre-market warm-up so prices render the instant NSE opens at 9:15 AM IST.
   const now = new Date();
@@ -323,23 +317,17 @@ export function getIndiaPollInterval(): number {
     if (mins >= 540 && mins < 555) return 3000; // 9:00-9:15 AM IST pre-open warm-up
     if (mins >= 525 && mins < 540) return 5000;  // 8:45-9:00 AM IST early warm-up
   }
-  return 30000;
+  return 60000;
 }
 
 /**
  * Poll cadence for the dedicated US market realtime streamer.
- * Ultra-fast (3s) while the US market is open (7:00 PM IST / 9:30 AM ET),
- * aggressive pre-market (3s) in the 15-minute window BEFORE open to catch
- * the very first tick, relaxed (30s) when closed.
+ * Fast (3s) while the US market is open (7:00 PM IST / 9:30 AM ET),
+ * pre-market before open, relaxed (60s) when closed.
  */
 export function getUSPollInterval(): number {
-  // 2026-09 ultra-fast pass: 5s → 3s — the server /api/quote path serves
-  // from the live usStream session (Finnhub WS trades + TV america/scan
-  // batch, both fresher than 3s), so a 3s poll aligns with the server
-  // cadence instead of re-fetching upstream.
   if (isUSMarketOpen()) return 3000;
   // Pre-market warm-up: 15 min before US open (9:15-9:30 AM ET / 6:45-7:00 PM IST).
-  // Poll fast so the VERY FIRST trade at 9:30 AM ET (7:00 PM IST) renders instantly.
   const now = new Date();
   const est = new Date(now.toLocaleString('en-US', { timeZone: 'America/New_York' }));
   const day = est.getDay();
@@ -348,7 +336,7 @@ export function getUSPollInterval(): number {
     if (mins >= 555 && mins < 570) return 3000; // 9:15-9:30 AM ET pre-open warm-up
     if (mins >= 540 && mins < 555) return 5000;  // 9:00-9:15 AM ET early warm-up
   }
-  return 30000;
+  return 60000;
 }
 
 /**
@@ -1034,11 +1022,12 @@ export async function batchFetchPrices(
     return out;
   })();
 
-  // 3) CRYPTO from CoinDCX via server proxy
+  // 3) CRYPTO from CoinDCX via server proxy (always pass ?symbols= to slice server-side)
   const cryptoReq = (async (): Promise<void> => {
     if (cryptoPositions.length === 0) return;
     try {
-      const tickers = await fetchCoinDcxTickers();
+      const syms = cryptoPositions.map(p => p.symbol.replace('.NS', '').replace('.BO', '').trim().toUpperCase()).filter(Boolean);
+      const tickers = await fetchCoinDcxTickers(syms);
       if (tickers) {
         cryptoPositions.forEach(p => {
           const cleanSym = p.symbol.replace('.NS', '').replace('.BO', '').trim().toUpperCase();

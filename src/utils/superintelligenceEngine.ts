@@ -162,7 +162,7 @@ async function fetchMarketSnapshot(): Promise<MarketSnapshot> {
   // Crypto via server proxy
   tasks.push((async () => {
     try {
-      const r = await apiFetch(`${getProxyBase()}/api/crypto-prices`, {
+      const r = await apiFetch(`${getProxyBase()}/api/crypto-prices?symbols=BTC,ETH`, {
         signal: AbortSignal.timeout(5000),
       });
       if (r.ok) {

@@ -11,7 +11,7 @@
  *  5. Widget data endpoint — cached prices for instant widget render
  * ============================================================ */
 
-const CACHE_VERSION = 'wealth-ai-v18.2'; // v18.2: SW allowlist caching (see fetch handler notes)
+const CACHE_VERSION = 'wealth-ai-v18.3'; // v18.3: immutable cache-first + ?symbols= SW background cut
 const SHELL = ['/', '/index.html', '/manifest.json', '/icon.svg'];
 const WIDGET_CACHE = 'wealth-ai-widget-data';
 // v12.7: bumped v18 → v19 so the activate pass EVICTS every private API
@@ -153,7 +153,21 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Static assets → stale-while-revalidate
+  // Hashed Vite chunks (/assets/*) are immutable: serve cache-first with zero revalidation traffic.
+  if (url.pathname.startsWith('/assets/')) {
+    event.respondWith(
+      caches.open(CACHE_VERSION).then(async (cache) => {
+        const cached = await cache.match(req);
+        if (cached) return cached;
+        const res = await fetch(req);
+        if (res.ok) cache.put(req, res.clone()).catch(() => {});
+        return res;
+      })
+    );
+    return;
+  }
+
+  // Mutable static files → stale-while-revalidate
   event.respondWith(
     caches.open(CACHE_VERSION).then(async (cache) => {
       const cached = await cache.match(req);
@@ -220,7 +234,7 @@ async function fetchPortfolioPricesInBackground() {
     const usSymbols = [...new Set(portfolio.filter(p => p.market === 'US').map(p => p.symbol))].slice(0, 20);
     const cryptoSymbols = [...new Set(portfolio.filter(p => isCrypto(p.symbol)).map(p => p.symbol))];
 
-    // Fetch all prices in parallel
+    // Fetch all prices in parallel (always filter /api/crypto-prices with ?symbols= & keep ETags clean)
     const [inResp, usResp, cryptoResp, forexResp] = await Promise.allSettled([
       inSymbols.length > 0 ? fetch(`${backendUrl}/api/quote?symbols=${inSymbols.join(',')}&market=IN`, {
         headers: { Authorization: `Bearer ${authToken}` },
@@ -228,10 +242,10 @@ async function fetchPortfolioPricesInBackground() {
       usSymbols.length > 0 ? fetch(`${backendUrl}/api/quote?symbols=${usSymbols.join(',')}&market=US`, {
         headers: { Authorization: `Bearer ${authToken}` },
       }) : Promise.resolve(null),
-      fetch(`${backendUrl}/api/crypto-prices?t=${Date.now()}`, {
+      cryptoSymbols.length > 0 ? fetch(`${backendUrl}/api/crypto-prices?symbols=${encodeURIComponent(cryptoSymbols.join(','))}`, {
         headers: { Authorization: `Bearer ${authToken}` },
-      }),
-      fetch(`${backendUrl}/api/forex?t=${Date.now()}`, {
+      }) : Promise.resolve(null),
+      fetch(`${backendUrl}/api/forex`, {
         headers: { Authorization: `Bearer ${authToken}` },
       }),
     ]);
@@ -269,7 +283,7 @@ async function fetchPortfolioPricesInBackground() {
         for (const t of tickers) {
           const sym = t.market?.replace('USDT', '').replace('INR', '');
           if (cryptoSymbols.includes(sym)) {
-            const price = parseFloat(t.last_price) * usdInr;
+            const price = t.market?.endsWith('INR') ? parseFloat(t.last_price) : parseFloat(t.last_price) * usdInr;
             const change = parseFloat(t.change_24_hour) || 0;
             prices[`IN_${sym}`] = { price, change, prevClose: price / (1 + change / 100) };
           }

@@ -193,9 +193,9 @@ export function positionsStreamHandler(req, res) {
 
   const keepalive = setInterval(() => {
     try {
-      write(`event: status\ndata: ${JSON.stringify({ stream: 'positions', clients: _clients.size, ts: Date.now() })}\n\n`);
+      write(': ping\n\n');
     } catch { /* noop */ }
-  }, 15000);
+  }, 25000);
   if (typeof keepalive.unref === 'function') keepalive.unref();
 
   _ensureTimer();

@@ -1103,19 +1103,17 @@ export function useAppState() {
       }
     };
 
-    pollCrypto();
-    // v5.0: the SSE stream pushes coindcx-live ticks every 1-2s — this HTTP
-    // poller is only a WATCHDOG now: 30s while the crypto SSE feed is
-    // healthy, 3s when it is dark.
+    // Delay initial HTTP poll slightly so /api/stream snapshot/status can land first
+    // without duplicate startup fetches.
     let cryptoStopped = false;
     let cryptoTimer: number | null = null;
     const scheduleCrypto = () => {
       if (cryptoStopped || document.hidden) return;
       const feeds = feedStatusRef.current || {};
       const cryptoSseLive = Object.keys(feeds).some(s => feeds[s] && /coindcx/i.test(s));
-      cryptoTimer = window.setTimeout(() => { pollCrypto().finally(scheduleCrypto); }, cryptoSseLive ? 30000 : 3000);
+      cryptoTimer = window.setTimeout(() => { pollCrypto().finally(scheduleCrypto); }, cryptoSseLive ? 60000 : 5000);
     };
-    scheduleCrypto();
+    cryptoTimer = window.setTimeout(() => { pollCrypto().finally(scheduleCrypto); }, 1500);
 
     const handleCryptoVis = () => {
       if (!document.hidden && !cryptoStopped) {
@@ -1167,9 +1165,8 @@ export function useAppState() {
       if (stopped || document.hidden) return;
       const feeds = feedStatusRef.current || {};
       const inSseLive = Object.keys(feeds).some(s => feeds[s] && /groww-live|yahoo-delayed/i.test(s));
-      // v12.10 BANDWIDTH: SSE push already streams India ticks live. While SSE is active,
-      // poll only at 30s as a fallback watchdog instead of hammering every 3s.
-      const delay = inSseLive ? 30000 : getIndiaPollInterval();
+      // SSE already pushes live India ticks; watchdog polls every 60s when SSE is active.
+      const delay = inSseLive ? 60000 : getIndiaPollInterval();
       timer = window.setTimeout(pollIndia, delay);
     };
 
@@ -1239,8 +1236,8 @@ export function useAppState() {
       if (stopped || document.hidden) return;
       const feeds = feedStatusRef.current || {};
       const usSseLive = Object.keys(feeds).some(s => feeds[s] && /finnhub|us-fallback|tv-us-batch/i.test(s));
-      // v12.10 BANDWIDTH: SSE push streams US ticks. While SSE is active, poll at 30s watchdog.
-      const delay = usSseLive ? 30000 : getUSPollInterval();
+      // SSE already pushes live US ticks; watchdog polls every 60s when SSE is active.
+      const delay = usSseLive ? 60000 : getUSPollInterval();
       timer = window.setTimeout(pollUS, delay);
     };
 
@@ -1353,36 +1350,35 @@ export function useAppState() {
     let syncStopped = false;
     const sync = async () => {
       if (document.hidden) return;
-      // 2026-09 ultra-fast pass: the crypto SSE source ticks 24/7 every 1-2s,
-      // which previously masked the WHOLE batch loop (anySseLive → skip) —
-      // even when the US or India feed specifically was dark. Gate PER
-      // MARKET now: the batch loop only sleeps while BOTH the India and US
-      // SSE sources are healthy (the crypto poller covers its own market).
-      // v10.12: India labels renamed to the canonical source-transparency
-      // tags — 'groww-live' / 'yahoo-delayed' (was groww-in-stream /
-      // yahoo-in-stream).
+      // Avoid duplicating dedicated per-market pollers (pollIndia / pollUS / pollCrypto)
+      // or active SSE streams. sync() only fetches markets that are neither covered by
+      // a live SSE source nor by their own dedicated poller.
       const feeds = feedStatusRef.current;
-      const inSseLive = Object.keys(feeds).some(s => feeds[s] && /groww-live|yahoo-delayed/.test(s));
-      const usSseLive = Object.keys(feeds).some(s => feeds[s] && /finnhub|us-fallback|tv-us-batch/.test(s));
-      if (inSseLive && usSseLive) {
-        // Still keep the storage flush path warm.
+      const pf = portfolioRef.current;
+      const inCovered = pf.length === 0 || pf.some(p => (p.market || guessMarket(p.symbol)) === 'IN' && !isCryptoPosition(p))
+        || Object.keys(feeds).some(s => feeds[s] && /groww-live|yahoo-delayed/.test(s));
+      const usCovered = pf.length === 0 || pf.some(p => (p.market || guessMarket(p.symbol)) === 'US' && !isCryptoPosition(p))
+        || Object.keys(feeds).some(s => feeds[s] && /finnhub|us-fallback|tv-us-batch/.test(s));
+      const cryptoCovered = pf.length === 0 || pf.some(p => isCryptoPosition(p))
+        || Object.keys(feeds).some(s => feeds[s] && /coindcx/i.test(s));
+      const remaining = positionsToSub.filter(p => {
+        if (isCryptoPosition(p) || isCryptoSymbol(p.symbol)) return !cryptoCovered;
+        return p.market === 'US' ? !usCovered : !inCovered;
+      });
+      if (remaining.length === 0) {
         flushPricesToStorage();
         return;
       }
       if (statusThrottle < 3) { setLiveStatus('● SYNCING...'); statusThrottle++; }
-      await batchFetchPrices(positionsToSub, (key, data) => { pendingPricesRef.current[key] = { ...(pendingPricesRef.current[key] || {}), ...data } as PriceData; });
+      await batchFetchPrices(remaining, (key, data) => { pendingPricesRef.current[key] = { ...(pendingPricesRef.current[key] || {}), ...data } as PriceData; });
       flushPricesToStorage();
       if (statusThrottle < 3) setLiveStatus('● QUANTUM LINK ACTIVE');
     };
-    sync();
-    // 2026 perf audit (L1): self-rescheduling timer — the interval was fixed
-    // at whatever getBatchInterval() returned when the effect ran, so an app
-    // left open across market open/close never adapted its cadence.
     const scheduleSync = () => {
       if (syncStopped || document.hidden) return;
       syncTimer = window.setTimeout(() => { sync().finally(scheduleSync); }, getBatchInterval());
     };
-    scheduleSync();
+    syncTimer = window.setTimeout(() => { sync().finally(scheduleSync); }, 2500);
 
     const handleSyncVis = () => {
       if (!document.hidden && !syncStopped) {
@@ -1618,28 +1614,41 @@ export function useAppState() {
     };
   }, [isAuthenticated, mergeCloudData]);
 
-  // --- Forex refresh (realtime 24x7, every 15s) ---
+  // --- Forex refresh (visibility-gated) ---
   useEffect(() => {
     if (!isAuthenticated) return;
+    let stopped = false;
+    let forexTimer: number | null = null;
     const refreshForex = async () => {
+      if (stopped || document.hidden) return;
       // FIX (audit M6): don't clobber a good rate with the hardcoded default
       // when every forex source fails (offline / rate-limited).
       const rate = await fetchForexRateOrNull();
       if (rate != null) setUsdInrRate(rate);
     };
-    refreshForex(); // immediate fetch on mount
-    // FIX OPT-1: Forex rates change ~1x/day; 15s polling wastes bandwidth.
-    // Poll every 60s during market hours, every 5min when all markets closed.
-    const getForexInterval = () => isAnyMarketOpen() ? 60000 : 300000;
-    let forexTimer: number | null = null;
+    // Forex rates change slowly; poll every 2m in market hours, 10m closed, and pause when hidden.
+    const getForexInterval = () => isAnyMarketOpen() ? 120000 : 600000;
     const scheduleNext = () => {
+      if (stopped || document.hidden) return;
       forexTimer = window.setTimeout(async () => {
         await refreshForex();
         scheduleNext();
       }, getForexInterval());
     };
-    scheduleNext();
-    return () => { if (forexTimer) clearTimeout(forexTimer); if (forexIntervalRef.current) clearInterval(forexIntervalRef.current); };
+    const onVisibility = () => {
+      if (!document.hidden && !stopped) {
+        if (forexTimer) clearTimeout(forexTimer);
+        refreshForex().finally(scheduleNext);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    if (!document.hidden) refreshForex().finally(scheduleNext);
+    return () => {
+      stopped = true;
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (forexTimer) clearTimeout(forexTimer);
+      if (forexIntervalRef.current) clearInterval(forexIntervalRef.current);
+    };
   }, [isAuthenticated]);
 
   // --- Load chart ---

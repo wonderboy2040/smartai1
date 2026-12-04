@@ -274,6 +274,13 @@ export function reviveWaitingFromJournal(j, cfg, now = Date.now()) {
   return revived;
 }
 
+/** True when at least one cycle is in a live recovery re-entry window. */
+export function hasReversalWaiting(j, cfg, now = Date.now()) {
+  if (!cfg?.enabled) return false;
+  reviveWaitingFromJournal(j, cfg, now);
+  return _waiting.size > 0;
+}
+
 /** The LIVE waiting map (tests read AND stage windows through it — a
  *  copy would silently swallow every staged mutation). */
 export function __waitingStateForTests() { return _waiting; }

@@ -74,7 +74,7 @@ async function fetchRealtimeSnapshot(): Promise<string> {
         body: JSON.stringify({ symbols: { tickers: ['NSE:NIFTY','BSE:SENSEX','NSE:BANKNIFTY','AMEX:SPY','NASDAQ:QQQ','CBOE:VIX','NSE:INDIAVIX','TVC:DXY','COMEX:GC1!','NYMEX:CL1!'] }, columns: ['name','close','change','Recommend.All'] }),
         signal: AbortSignal.timeout(5000)
       }),
-      apiFetch(`${getProxyBase()}/api/crypto-prices`, { signal: AbortSignal.timeout(5000) }),
+      apiFetch(`${getProxyBase()}/api/crypto-prices?symbols=BTC,ETH,SOL`, { signal: AbortSignal.timeout(5000) }),
       fetch('https://scanner.tradingview.com/bond/scan', {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=UTF-8' },

@@ -122,8 +122,12 @@ export function bandwidthView(env = {}) {
   // at least 1h of history (a fresh boot must not scream "0.2% used").
   const uptimeH = Math.max(0, (Date.now() - _startedAt) / HOUR_MS);
   const hoursWithTraffic = Math.max(1, Math.min(24, uptimeH));
-  const dailyAvg = total / hoursWithTraffic;
+  // _rolling24h() already returns the 24h bucket sum (at most 1 full day).
+  // Dividing by hoursWithTraffic previously turned a 24h sum into an hourly rate and
+  // projected 30 hours instead of 30 days (24x under-report once uptime >= 24h).
+  const dailyAvg = total;
   const projected30d = Math.round(dailyAvg * 30);
+  const hourlyAvg = total / hoursWithTraffic;
   const capPct = cap > 0 ? Math.round((projected30d / cap) * 1000) / 10 : 0;
   const alertPct = Number(env.BANDWIDTH_ALERT_PCT) > 0 ? Number(env.BANDWIDTH_ALERT_PCT) : 70;
   const topScopes = Object.entries(byScope)

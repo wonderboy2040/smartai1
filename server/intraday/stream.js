@@ -240,6 +240,19 @@ async function _tick() {
   if (_ticking) return;
   _ticking = true;
   try {
+    const paper = paperSymbolsByMarket();
+    const tracked = watcherSymbolsByMarket();
+    const hasActiveWork = paper.india.length > 0 || paper.crypto.length > 0 || tracked.india.length > 0 || tracked.crypto.length > 0;
+    // Skip upstream polling when nobody is listening on SSE AND there are no open paper/tracked positions.
+    if (_clients.size === 0 && !hasActiveWork) {
+      if (_currentPollMs !== BACKOFF_MS && _timer) {
+        clearInterval(_timer);
+        _currentPollMs = BACKOFF_MS;
+        _timer = setInterval(_tick, BACKOFF_MS);
+        if (typeof _timer.unref === 'function') _timer.unref();
+      }
+      return;
+    }
     const symMarket = _watchSet();
     const hasCrypto = [...symMarket.values()].includes('CRYPTO');
     // Run while the NSE window is open OR any crypto symbol is watched (24/7).
@@ -420,11 +433,18 @@ export function intradayStreamHandler(req, res) {
     getCryptoRegime(_debug()).then(r => { if (r) write(`event: crypto-regime\ndata: ${JSON.stringify(r)}\n\n`); }).catch(() => { });
   } catch { /* client gone */ }
 
+  let lastStatusKey = `${_inWindow() ? 'live' : 'idle'}:${_clients.size}`;
   const keepalive = setInterval(() => {
     try {
-      write(`event: status\ndata: ${JSON.stringify({ watcher: _inWindow() ? 'live' : 'idle', clients: _clients.size, ts: Date.now() })}\n\n`);
+      const nextKey = `${_inWindow() ? 'live' : 'idle'}:${_clients.size}`;
+      if (nextKey !== lastStatusKey) {
+        lastStatusKey = nextKey;
+        write(`event: status\ndata: ${JSON.stringify({ watcher: _inWindow() ? 'live' : 'idle', clients: _clients.size, ts: Date.now() })}\n\n`);
+      } else {
+        write(': ping\n\n');
+      }
     } catch { /* noop */ }
-  }, 15000);
+  }, 25000);
   if (typeof keepalive.unref === 'function') keepalive.unref();
 
   req.on('close', () => {

@@ -146,12 +146,14 @@ export function spotWsTickerArray() {
   for (const [market, row] of _prices) {
     if (now - row.at > PRICE_FRESH_MS) continue;
     const st = _stats.get(market);
+    const statsFresh = st && now - st.at <= STATS_FRESH_MS;
     out.push({
       market,
       last_price: String(row.price),
-      change_24_hour: String(st && now - st.at <= STATS_FRESH_MS ? (st.pc ?? 0) : 0),
-      volume: String(st && now - st.at <= STATS_FRESH_MS ? (st.v ?? 0) : 0),
-      timestamp: row.at,
+      change_24_hour: String(statsFresh ? (st.pc ?? 0) : 0),
+      volume: String(statsFresh ? (st.v ?? 0) : 0),
+      // Stable change timestamp lets /api/crypto-prices ETag 304 hit when prices don't move.
+      timestamp: row.changedAt ?? row.at,
       feed: 'coindcx-spot-ws',
     });
   }
@@ -180,7 +182,9 @@ function _onEvent(name, payload) {
       if (!/^[A-Z0-9]{2,18}(INR|USDT|BTC|USDC)$/.test(market)) continue;
       const price = _num(raw);
       if (!(price > 0)) continue;
-      _prices.set(market, { price, at: now });
+      const prev = _prices.get(market);
+      const changedAt = prev && prev.price === price ? (prev.changedAt ?? prev.at) : now;
+      _prices.set(market, { price, at: now, changedAt });
     }
     _lastUpdateAt = now;
   }

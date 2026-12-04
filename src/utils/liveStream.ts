@@ -31,6 +31,9 @@ import { getSessionToken, getProxyBase } from './api';
 const ERR_STREAK_MANUAL = 6;     // ~6 failed reconnect cycles → take over manually
 const MANUAL_RETRY_MIN_MS = 5000;
 const MANUAL_RETRY_MAX_MS = 60000;
+// Park the SSE stream after the tab has been hidden for 20s so background tabs
+// do not pin server upstreams or consume Render egress 24/7.
+const HIDDEN_PARK_DELAY_MS = 20000;
 
 export interface LiveStreamOpts {
   inSymbols: string[];
@@ -63,6 +66,7 @@ export function connectLiveStream(opts: LiveStreamOpts): () => void {
   let closed = false;
   let errStreak = 0;
   let manualRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  let parkTimer: ReturnType<typeof setTimeout> | null = null;
 
   const buildUrl = (): string => {
     // v10.13: base AND token are resolved FRESH on every (re)connect — the
@@ -137,6 +141,7 @@ export function connectLiveStream(opts: LiveStreamOpts): () => void {
 
   const connect = () => {
     if (closed || es) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
     // No symbols + no token → nothing to stream (pollers own the app).
     if (!opts.inSymbols.length && !opts.usSymbols.length && !opts.cryptoSymbols.length) return;
     try {
@@ -147,10 +152,37 @@ export function connectLiveStream(opts: LiveStreamOpts): () => void {
     attach(es);
   };
 
+  const onVisibilityChange = () => {
+    if (closed || typeof document === 'undefined') return;
+    if (document.hidden) {
+      if (!parkTimer) {
+        parkTimer = setTimeout(() => {
+          parkTimer = null;
+          if (closed || !document.hidden) return;
+          if (manualRetryTimer) { clearTimeout(manualRetryTimer); manualRetryTimer = null; }
+          if (es) { try { es.close(); } catch { /* noop */ } es = null; }
+          opts.onStatus?.({});
+        }, HIDDEN_PARK_DELAY_MS);
+      }
+    } else {
+      if (parkTimer) { clearTimeout(parkTimer); parkTimer = null; }
+      errStreak = 0;
+      if (!es) connect();
+    }
+  };
+
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
+
   connect();
 
   return () => {
     closed = true;
+    if (parkTimer) { clearTimeout(parkTimer); parkTimer = null; }
+    if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    }
     if (manualRetryTimer) { clearTimeout(manualRetryTimer); manualRetryTimer = null; }
     if (es) { try { es.close(); } catch { /* noop */ } es = null; }
   };
